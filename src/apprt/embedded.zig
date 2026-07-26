@@ -2860,6 +2860,33 @@ pub const CAPI = struct {
         return true;
     }
 
+    /// Consumes a safe menu-owned binding after the corresponding native menu
+    /// action declined the key event.
+    export fn ghostty_surface_key_consume_if_menu_action(
+        surface: *Surface,
+        event: KeyEvent,
+        action_ptr: [*]const u8,
+        action_len: usize,
+    ) bool {
+        const core_event = event.keyEvent().core() orelse {
+            log.warn("error processing key event", .{});
+            return false;
+        };
+        const action_str = action_ptr[0..action_len];
+        const action = input.Binding.Action.parse(action_str) catch |err| {
+            log.warn(
+                "error parsing binding action action={s} err={}",
+                .{ action_str, err },
+            );
+            return false;
+        };
+
+        return surface.core_surface.keyEventConsumeIfMenuAction(
+            core_event,
+            action,
+        );
+    }
+
     /// Send raw text to the terminal. This is treated like a paste
     /// so this isn't useful for sending escape sequences. For that,
     /// individual key input should be used.
