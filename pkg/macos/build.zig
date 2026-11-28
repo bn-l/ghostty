@@ -74,6 +74,12 @@ pub fn build(b: *std.Build) !void {
         ) } },
         .target = target,
         .optimize = optimize,
+        // Apple SDK headers declare blocks (e.g. CGPathApplyBlock). Clang
+        // enables blocks on every Darwin target, but Aro's
+        // isBlocksSupported() expects Zig's Os.isAtLeast(.macos, …) to return
+        // null for non-macOS tags; under Zig 0.17 it returns false, so iOS
+        // translation runs with blocks off and fails. macOS is unaffected.
+        .extra_args = &.{"-fblocks"},
     });
 
     const lib = b.addLibrary(.{
