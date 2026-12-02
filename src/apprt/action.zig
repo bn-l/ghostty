@@ -302,6 +302,11 @@ pub const Action = union(Key) {
     /// it needs to ring the bell. This is usually a sound or visual effect.
     ring_bell,
 
+    /// Called when the active selection changes. This callback runs without
+    /// the terminal mutex held, so the apprt may read the current selection
+    /// through the normal surface APIs. This carries no payload.
+    selection_changed,
+
     /// Undo the last action. See the "undo" keybinding for more
     /// details on what can and cannot be undone.
     undo,
@@ -360,11 +365,6 @@ pub const Action = union(Key) {
     /// split or the window is fullscreen.
     resize_window: ResizeWindow,
 
-    /// Called when the active selection changes. This callback runs without
-    /// the terminal mutex held, so the apprt may read the current selection
-    /// through the normal surface APIs. This carries no payload.
-    selection_changed,
-
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -420,6 +420,7 @@ pub const Action = union(Key) {
         config_change,
         close_window,
         ring_bell,
+        selection_changed,
         undo,
         redo,
         check_for_updates,
@@ -436,20 +437,31 @@ pub const Action = union(Key) {
         copy_title_to_clipboard,
         move_tab_to_new_window,
         resize_window,
-        selection_changed,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
         }
 
+        // Tag values of Ghostty v1.4.0's ghostty_action_tag_e. Upstream
+        // adopted selection_changed after ring_bell, so it is no longer a
+        // fork-only action appended at the end; fork-only actions still go
+        // after resize_window.
         test "Action.Key preserves the public C ABI" {
             try std.testing.expectEqual(
-                @as(c_int, 64),
+                @as(c_int, 52),
+                @intFromEnum(Key.ring_bell),
+            );
+            try std.testing.expectEqual(
+                @as(c_int, 53),
+                @intFromEnum(Key.selection_changed),
+            );
+            try std.testing.expectEqual(
+                @as(c_int, 67),
                 @intFromEnum(Key.copy_title_to_clipboard),
             );
             try std.testing.expectEqual(
-                @as(c_int, 65),
-                @intFromEnum(Key.selection_changed),
+                @as(c_int, 69),
+                @intFromEnum(Key.resize_window),
             );
         }
     };
