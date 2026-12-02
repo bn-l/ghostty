@@ -2935,7 +2935,11 @@ test "Terminal: selection activity follows screen switches and resets" {
     var t = try init(std.testing.io, alloc, .{ .cols = 10, .rows = 5 });
     defer t.deinit(alloc);
 
-    try testing.expectEqual(@as(SelectionActivity, 0), t.selectionActivity());
+    // The token is opaque: consumers only compare it for equality, so the
+    // test checks whether it moved, not by how much. Switching back to the
+    // primary screen both clears its selection and switches, which advances
+    // the epoch twice.
+    var previous = t.selectionActivity();
 
     const screen = t.screens.active;
     try screen.select(.init(
@@ -2943,16 +2947,33 @@ test "Terminal: selection activity follows screen switches and resets" {
         screen.pages.pin(.{ .active = .{ .x = 1, .y = 0 } }).?,
         false,
     ));
-    try testing.expectEqual(@as(SelectionActivity, 1), t.selectionActivity());
+    try testing.expect(previous != t.selectionActivity());
+    previous = t.selectionActivity();
 
     _ = try t.switchScreen(.alternate);
-    try testing.expectEqual(@as(SelectionActivity, 2), t.selectionActivity());
+    try testing.expect(previous != t.selectionActivity());
+    previous = t.selectionActivity();
 
     _ = try t.switchScreen(.primary);
-    try testing.expectEqual(@as(SelectionActivity, 3), t.selectionActivity());
+    try testing.expect(previous != t.selectionActivity());
+    try testing.expect(t.screens.active.selection == null);
+    previous = t.selectionActivity();
 
+    // Resetting a screen without a selection changes nothing.
     t.screens.active.reset();
-    try testing.expectEqual(@as(SelectionActivity, 4), t.selectionActivity());
+    try testing.expectEqual(previous, t.selectionActivity());
+
+    // Resetting a screen with a selection clears it and advances the token.
+    const primary = t.screens.active;
+    try primary.select(.init(
+        primary.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }).?,
+        primary.pages.pin(.{ .active = .{ .x = 1, .y = 0 } }).?,
+        false,
+    ));
+    previous = t.selectionActivity();
+    primary.reset();
+    try testing.expect(previous != t.selectionActivity());
+    try testing.expect(primary.selection == null);
 }
 
 /// The amount of compression work performed by `compress` before returning.
