@@ -1137,6 +1137,18 @@ pub const PageFormatter = struct {
             }
         }
 
+        // When unwrapping: whether the row above was written and soft
+        // wrapped, so no line break has been counted for it yet. A prior
+        // page's trailing state with no blank rows ended that way.
+        var above_wrapped = self.opts.unwrap and self.start_y == 0 and
+            self.start_x == 0 and
+            if (self.trailing_state) |state| state.rows == 0 else false;
+
+        // Whether the row above ends with a spacer for a wide character
+        // that wrapped. Not known across pages; the wide character on the
+        // next row usually redoes that wrap by itself.
+        var above_spacer_head = false;
+
         // Setup our starting column and perform some validation for overflows.
         // Note: start_x only applies to the first row, end_x only applies to the last row.
         const start_x: size.CellCountInt = self.start_x;
@@ -1279,6 +1291,16 @@ pub const PageFormatter = struct {
                 break :cells_subset .{ subset, row_start_x };
             };
 
+            // When unwrapping, a row joins the line above, and takes the
+            // blanks that ended it, only if the row above wrapped and this
+            // row continues it. Scrolling inside a scroll region can
+            // separate a wrapped row from its continuation and leave either
+            // flag on its own. A row after a wrapped row that doesn't
+            // continue it starts a new line: count the line break the
+            // wrapped row didn't get.
+            const joins_line = above_wrapped and row.wrap_continuation;
+            if (above_wrapped and !row.wrap_continuation) blank_rows += 1;
+
             // If this row is blank, accumulate to avoid a bunch of extra
             // work later. If it isn't blank, make sure we dump all our
             // blanks. In VT a row of cells that only carry a background
@@ -1287,7 +1309,10 @@ pub const PageFormatter = struct {
             if (!Cell.hasTextAny(cells_subset) and
                 !(emit == .vt and hasBackgroundAny(cells_subset)))
             {
-                blank_rows += 1;
+                // A blank row that continues a wrapped row also takes the
+                // line break the wrapped row skipped to join it.
+                blank_rows += if (joins_line) 2 else 1;
+                above_wrapped = false;
                 continue;
             }
 
@@ -1356,7 +1381,34 @@ pub const PageFormatter = struct {
 
             // If the row doesn't continue a wrap then we need to reset
             // our blank cell count.
-            if (!row.wrap_continuation or !self.opts.unwrap) blank_cells = 0;
+            if (!joins_line) blank_cells = 0;
+            above_wrapped = self.opts.unwrap and row.wrap;
+
+            // A row above that ends with a spacer wrapped because a wide
+            // character didn't fit. Spacers aren't written: the wide
+            // character starting this row wraps again on its own. If it has
+            // since been overwritten, fill the spacer's cell so the cursor
+            // waits to wrap as it did here.
+            if (comptime emit == .vt) {
+                if (joins_line and above_spacer_head and
+                    cells_subset.len > 0 and cells_subset[0].wide != .wide)
+                {
+                    try writer.writeByte(' ');
+                    if (self.point_map) |*map| map.map.append(
+                        map.alloc,
+                        .{ .x = self.page.size.cols - 1, .y = y -| 1 },
+                    ) catch return error.WriteFailed;
+                }
+            }
+            above_spacer_head = cells_subset.len > 0 and
+                cells_subset[cells_subset.len - 1].wide == .spacer_head;
+
+            // Whether the output's cursor is on this row yet. On a row that
+            // joins the line above it's still at the end of that row,
+            // waiting to wrap, until a cell of this row is written. Blanks
+            // before that are written as spaces, which wrap; stepping over
+            // them (CUF) stops at the end of the row above.
+            var cursor_on_row = !joins_line;
 
             // Go through each cell and print it
             var cell_i: usize = 0;
@@ -1378,7 +1430,7 @@ pub const PageFormatter = struct {
                     // unwrapping) can't be stepped over, so the run only
                     // starts with blanks on this row.
                     if (comptime emit == .vt) {
-                        if (blank_cells > cell_i) break :fast;
+                        if (blank_cells > cell_i or !cursor_on_row) break :fast;
                     }
 
                     // Pages without hyperlinks take a copy of the run
@@ -1455,14 +1507,15 @@ pub const PageFormatter = struct {
                 // This cell is not blank. If we have accumulated blank cells
                 // then we want to emit them now.
                 if (comptime emit == .vt) if (blank_cells > 0) {
-                    if (blank_cells <= cell_i) {
+                    if (blank_cells <= cell_i and cursor_on_row) {
                         // Blanks on this row are stepped over (CUF).
                         // Spaces would turn them into text, in the pen
                         // of the text before them.
                         try self.writeBlankStep(writer, blank_cells, x, y);
                         blank_cells = 0;
                     } else if (!style.default()) {
-                        // Blanks carried over from a wrapped row can't
+                        // Blanks carried over from a wrapped row, or
+                        // that start a row joining the line above, can't
                         // be: CUF stops at the end of the row. They are
                         // written as spaces, without the pen of the text
                         // before them.
@@ -1493,7 +1546,16 @@ pub const PageFormatter = struct {
                     );
 
                     blank_cells = 0;
+
+                    // The spaces wrapped the cursor onto this row.
+                    cursor_on_row = true;
                 }
+
+                // Whether the cursor still waits at the end of the row
+                // above. Text written next wraps it onto this row; a
+                // background-only cell (below) has to wrap it itself.
+                const wrap_pending = !cursor_on_row;
+                cursor_on_row = true;
 
                 style: {
                     // If we aren't emitting styled output then we don't
@@ -1663,11 +1725,27 @@ pub const PageFormatter = struct {
                             while (cell_i + run < cells_subset.len and
                                 sameBackground(cell, &cells_subset[cell_i + run])) run += 1;
 
-                            var buf: [32]u8 = undefined;
-                            const seq = std.fmt.bufPrint(
+                            // Erasing doesn't wrap: a pending wrap is done
+                            // with a space and a step back, and the erase
+                            // then clears the space.
+                            //
+                            // Stepping over the run stops in the last
+                            // column, where a row that wraps onto the next
+                            // needs a pending wrap. Only writing a
+                            // character sets one, so the last cell becomes
+                            // a space in the background.
+                            const wraps_after = self.opts.unwrap and row.wrap and
+                                cell_i + run == cells_subset.len and
+                                row_start_x + cells_subset.len == self.page.size.cols;
+                            var buf: [48]u8 = undefined;
+                            const seq = if (wraps_after) std.fmt.bufPrint(
                                 &buf,
-                                "\x1b[{d}X\x1b[{d}C",
-                                .{ run, run },
+                                "{s}\x1b[{d}X\x1b[{d}C ",
+                                .{ if (wrap_pending) " \x1b[D" else "", run, run - 1 },
+                            ) catch unreachable else std.fmt.bufPrint(
+                                &buf,
+                                "{s}\x1b[{d}X\x1b[{d}C",
+                                .{ if (wrap_pending) " \x1b[D" else "", run, run },
                             ) catch unreachable;
                             try writer.writeAll(seq);
                             if (self.point_map) |*map| map.map.appendNTimes(
@@ -6591,6 +6669,107 @@ test "Terminal vt with scrolling region" {
     try testing.expectEqual(t.scrolling_region.bottom, t2.scrolling_region.bottom);
     try testing.expectEqual(t.scrolling_region.left, t2.scrolling_region.left);
     try testing.expectEqual(t.scrolling_region.right, t2.scrolling_region.right);
+}
+
+/// Formats `input` written to a 40x12 terminal as unwrapped VT, applies that
+/// to a fresh terminal of the same size, and checks both show the same text.
+fn expectUnwrappedVtRebuildsText(input: []const u8) !void {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .cols = 40, .rows = 12 });
+    defer t.deinit(alloc);
+    var s = t.vtStream();
+    defer s.deinit();
+    s.nextSlice(input);
+
+    var vt: std.Io.Writer.Allocating = .init(alloc);
+    defer vt.deinit();
+    var formatter: TerminalFormatter = .init(&t, .vt);
+    formatter.opts.unwrap = true;
+    try formatter.format(&vt.writer);
+
+    var t2 = try Terminal.init(io, alloc, .{ .cols = 40, .rows = 12 });
+    defer t2.deinit(alloc);
+    var s2 = t2.vtStream();
+    defer s2.deinit();
+    s2.nextSlice(vt.writer.buffered());
+
+    var expected: std.Io.Writer.Allocating = .init(alloc);
+    defer expected.deinit();
+    var plain: TerminalFormatter = .init(&t, .plain);
+    try plain.format(&expected.writer);
+
+    var actual: std.Io.Writer.Allocating = .init(alloc);
+    defer actual.deinit();
+    var plain2: TerminalFormatter = .init(&t2, .plain);
+    try plain2.format(&actual.writer);
+
+    try testing.expectEqualStrings(expected.writer.buffered(), actual.writer.buffered());
+}
+
+test "Terminal vt unwrap starts a new line for a continuation whose wrapped row scrolled away" {
+    // The 27 a's wrap onto row 2. Scrolling the region rows 2-9 drops row 1,
+    // the wrapped row, and moves its continuation up under the single a.
+    try expectUnwrappedVtRebuildsText(
+        "a\x1b[2;15H" ++ "aaaaaaaaaaaaaaaaaaaaaaaaaaa" ++ "\x1b[2;9r\x1b[9;1H\r\na",
+    );
+}
+
+test "Terminal vt unwrap keeps the line break of a wrapped row whose continuation scrolled away" {
+    // The 41 b's wrap onto row 3. Scrolling the region rows 3-9 drops row 3,
+    // the continuation, leaving the wrapped row above blank rows, and "end"
+    // goes below the region.
+    try expectUnwrappedVtRebuildsText(
+        "x\r\n" ++ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ++
+            "\x1b[3;9r\x1b[9;1H\r\n\x1b[r\x1b[11;1Hend",
+    );
+}
+
+test "Terminal vt unwrap keeps the rows of a wrapped line whose continuation is blank" {
+    // 41 cells wrap the last a onto row 2, which is then erased, and "end"
+    // is two rows further down.
+    try expectUnwrappedVtRebuildsText(
+        "\x1b[1;1H" ++ "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ++
+            "\x1b[2;1H\x1b[1K\x1b[4;1Hend",
+    );
+}
+
+test "Terminal vt unwrap keeps blanks that start a continuation row" {
+    // 40 a's fill row 1 and the b wraps onto row 2. Erasing to the start
+    // of row 2 leaves a blank before the c.
+    try expectUnwrappedVtRebuildsText(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ++ "b\x1b[1Kc",
+    );
+}
+
+test "Terminal vt unwrap keeps a background cell that starts a continuation row" {
+    // As above, but erased with a background set, so the cell before the c
+    // only carries the background.
+    try expectUnwrappedVtRebuildsText(
+        "\x1b[42maaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ++ "b\x1b[1Kc",
+    );
+}
+
+test "Terminal vt unwrap keeps the wrap of a wide character that was overwritten" {
+    // The wide character doesn't fit in the last column, so it wraps onto
+    // row 2 and leaves a spacer. A line feed at the bottom scrolls the row
+    // with the spacer into scrollback, then a narrow a replaces the wide
+    // character, now on the top row. (On screen, overwriting it would also
+    // clear the spacer.)
+    try expectUnwrappedVtRebuildsText(
+        "\x1b[1;27Haaaaaaaaaaaaa\u{6F22}\x1b[12;1H\n\x1b[1;1Ha",
+    );
+}
+
+test "Terminal vt unwrap keeps the wrap after a background cell that ends a row" {
+    // Inserting three cells with a background set pushes the wrapped line
+    // right: the wide character no longer fits and leaves a cell that only
+    // carries the background at the end of the row, which still wraps.
+    try expectUnwrappedVtRebuildsText(
+        "\x1b[6;25H\taaaa\u{6F22}aaa\x1b[42m\x1b[1;7r\x1b[1m\x1b[6;1H\x1b[3@aa",
+    );
 }
 
 test "Terminal vt with cursor in origin mode" {
