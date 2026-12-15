@@ -1400,6 +1400,46 @@ pub const PageFormatter = struct {
                     ) catch return error.WriteFailed;
                 }
             }
+            // Writing this row's first cell is what wraps the output's
+            // cursor onto it, and at the bottom of the screen that scrolls,
+            // filling the new row with the pen's background (background
+            // color erase). The row's cells already hold the background
+            // they show, so wrap with the default pen: the blanks that
+            // ended the row above (the cursor is still there), a space,
+            // then back to this row's start, where the first cell is
+            // written over the space. Not after a spacer head with a wide
+            // character first: that character wraps on its own, and a
+            // space would fill the spacer's cell instead.
+            var wrapped_with_default_pen = false;
+            if (comptime emit == .vt) {
+                if (joins_line and cells_subset.len > 0 and
+                    !(above_spacer_head and cells_subset[0].wide == .wide) and
+                    self.cellStyle(&cells_subset[0]).bg_color != .none)
+                {
+                    if (!style.default()) {
+                        try self.formatStyleClose(emit, writer);
+                        style = .{};
+                        style_id = 0;
+                    }
+                    if (current_hyperlink_id != null) {
+                        try self.formatHyperlinkClose(emit, writer);
+                        current_hyperlink_id = null;
+                    }
+                    if (blank_cells > 0) {
+                        try writer.splatByteAll(' ', blank_cells);
+                        if (self.point_map) |*map| try self.appendBlankPoints(map, blank_cells, 0, y);
+                        blank_cells = 0;
+                    }
+                    try writer.writeAll(" \r");
+                    if (self.point_map) |*map| map.map.appendNTimes(
+                        map.alloc,
+                        .{ .x = 0, .y = y },
+                        2,
+                    ) catch return error.WriteFailed;
+                    wrapped_with_default_pen = true;
+                }
+            }
+
             above_spacer_head = cells_subset.len > 0 and
                 cells_subset[cells_subset.len - 1].wide == .spacer_head;
 
@@ -1408,7 +1448,7 @@ pub const PageFormatter = struct {
             // waiting to wrap, until a cell of this row is written. Blanks
             // before that are written as spaces, which wrap; stepping over
             // them (CUF) stops at the end of the row above.
-            var cursor_on_row = !joins_line;
+            var cursor_on_row = !joins_line or wrapped_with_default_pen;
 
             // Go through each cell and print it
             var cell_i: usize = 0;
