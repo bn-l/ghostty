@@ -2520,39 +2520,41 @@ pub const CAPI = struct {
             };
             try styles.append(alloc, default_style);
 
-            var vp_builder = RenderGridSpanBuilder.init(alloc, &spans);
-            defer vp_builder.deinit();
+            var active_builder = RenderGridSpanBuilder.init(alloc, &spans);
+            defer active_builder.deinit();
             var sb_builder = RenderGridSpanBuilder.init(alloc, &scrollback_spans);
             defer sb_builder.deinit();
 
-            // Iterate the (bounded) scrollback above the viewport plus the
-            // viewport itself in one pass. The alternate screen has no
-            // scrollback, so `up` clamps to the viewport top and no scrollback
-            // rows are emitted.
-            const vp_top = s.pages.getTopLeft(.viewport);
+            // Iterate the (bounded) scrollback above the live screen plus the
+            // live screen itself in one pass. The client scrolls its own copy,
+            // and applies the program's further output to the live screen, so
+            // where this surface's viewport is scrolled to doesn't matter. The
+            // alternate screen has no scrollback, so `up` clamps to its top and
+            // no scrollback rows are emitted.
+            const active_top = s.pages.getTopLeft(.active);
             const start = if (scrollback_lines == 0)
-                vp_top
+                active_top
             else
-                (vp_top.up(scrollback_lines) orelse s.pages.getTopLeft(.screen));
-            const vp_bottom = s.pages.getBottomRight(.viewport) orelse vp_top;
+                (active_top.up(scrollback_lines) orelse s.pages.getTopLeft(.screen));
+            const active_bottom = s.pages.getBottomRight(.active) orelse active_top;
 
-            var row_it = start.rowIterator(.right_down, vp_bottom);
-            var vp_y: u32 = 0;
+            var row_it = start.rowIterator(.right_down, active_bottom);
+            var active_y: u32 = 0;
             var sb_y: u32 = 0;
-            var in_viewport = false;
+            var in_active = false;
             var preserved_node: ?*terminal.PageList.List.Node = null;
             var preserved_page: ?terminal.PageList.List.Node.PreservedPage = null;
             defer if (preserved_page) |*page_| page_.deinit();
             while (row_it.next()) |row_pin| {
-                if (!in_viewport and row_pin.eql(vp_top)) in_viewport = true;
-                const builder = if (in_viewport) &vp_builder else &sb_builder;
-                const out_row = if (in_viewport) vp_y else sb_y;
+                if (!in_active and row_pin.eql(active_top)) in_active = true;
+                const builder = if (in_active) &active_builder else &sb_builder;
+                const out_row = if (in_active) active_y else sb_y;
 
-                if (in_viewport and cursor_row == null and
+                if (in_active and cursor_row == null and
                     row_pin.node == s.cursor.page_pin.node and
                     row_pin.y == s.cursor.page_pin.y)
                 {
-                    cursor_row = vp_y;
+                    cursor_row = active_y;
                 }
 
                 // Render-grid snapshots must not make compressed scrollback
@@ -2567,7 +2569,7 @@ pub const CAPI = struct {
                 const p = if (preserved_page) |*page_| page_.page() else unreachable;
                 const page_rac = p.getRowAndCell(row_pin.x, row_pin.y);
                 if (page_rac.row.wrap) {
-                    const wrapped = if (in_viewport) &wrapped_rows else &scrollback_wrapped_rows;
+                    const wrapped = if (in_active) &wrapped_rows else &scrollback_wrapped_rows;
                     try wrapped.append(alloc, out_row);
                 }
                 const page_cells: []const terminal.Cell = p.getCells(page_rac.row);
@@ -2605,13 +2607,13 @@ pub const CAPI = struct {
                     if (owns_span) try builder.close();
                 }
                 try builder.close();
-                if (in_viewport) {
-                    vp_y += 1;
+                if (in_active) {
+                    active_y += 1;
                 } else {
                     sb_y += 1;
                 }
             }
-            try vp_builder.close();
+            try active_builder.close();
             try sb_builder.close();
             scrollback_rows = sb_y;
         }
@@ -3040,6 +3042,34 @@ pub const CAPI = struct {
     ) void {
         surface.core_surface.scrollToOffset(offset) catch |err| {
             log.err("error scrolling surface to offset offset={} err={}", .{ offset, err });
+        };
+    }
+
+    /// Where the surface is scrolled to, and who scrolls it.
+    const ScrollState = extern struct {
+        /// The screen's rows, scrollback included.
+        total: u64,
+        /// The viewport's first row.
+        offset: u64,
+        /// The viewport's rows.
+        len: u64,
+        /// The program scrolls (it is on the alternate screen, or wants the
+        /// mouse), not the scrollback.
+        program_scrolls: bool,
+    };
+
+    export fn ghostty_surface_scroll_state(surface: *Surface) ScrollState {
+        const core_surface = &surface.core_surface;
+        core_surface.renderer_state.mutex.lockUncancelable(global.io());
+        defer core_surface.renderer_state.mutex.unlock(global.io());
+        const t: *terminal.Terminal = core_surface.renderer_state.terminal;
+        const scrollbar = t.screens.active.pages.scrollbar();
+        return .{
+            .total = scrollbar.total,
+            .offset = scrollbar.offset,
+            .len = scrollbar.len,
+            .program_scrolls = t.screens.active_key == .alternate or
+                t.flags.mouse_event != .none,
         };
     }
 

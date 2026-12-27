@@ -994,6 +994,19 @@ typedef struct {
   uint64_t len;
 } ghostty_action_scrollbar_s;
 
+// Where a surface is scrolled to, and who scrolls it.
+typedef struct {
+  // The screen's rows, scrollback included.
+  uint64_t total;
+  // The viewport's first row.
+  uint64_t offset;
+  // The viewport's rows.
+  uint64_t len;
+  // The program scrolls (it is on the alternate screen, or wants the mouse),
+  // not the scrollback.
+  bool program_scrolls;
+} ghostty_surface_scroll_state_s;
+
 // apprt.Action.Key
 typedef enum {
   GHOSTTY_ACTION_QUIT,
@@ -1315,6 +1328,7 @@ GHOSTTY_API void ghostty_surface_mouse_scroll(ghostty_surface_t,
                                                  double,
                                                  ghostty_input_scroll_mods_t);
 GHOSTTY_API void ghostty_surface_scroll_to_offset(ghostty_surface_t, double);
+GHOSTTY_API ghostty_surface_scroll_state_s ghostty_surface_scroll_state(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_mouse_pressure(ghostty_surface_t, uint32_t, double);
 GHOSTTY_API void ghostty_surface_ime_point(ghostty_surface_t, double*, double*, double*, double*);
 GHOSTTY_API void ghostty_surface_request_close(ghostty_surface_t);
