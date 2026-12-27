@@ -1290,6 +1290,20 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
             };
         },
 
+        .program_status => |v| {
+            defer v.data.deinit();
+            var buf: [terminal.osc.program_status.max_sequence_bytes]u8 = undefined;
+            const report: apprt.action.ProgramStatus.Report = try .init(
+                .{ .state = v.state, .data = v.data.slice() },
+                &buf,
+            );
+            _ = try self.rt_app.performAction(
+                .{ .surface = self },
+                .program_status,
+                .{ .report = &report },
+            );
+        },
+
         .progress_report => |v| {
             _ = self.rt_app.performAction(
                 .{ .surface = self },

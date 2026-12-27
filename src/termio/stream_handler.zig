@@ -398,13 +398,13 @@ pub const StreamHandler = struct {
             .apc_put => self.apc.feed(self.alloc, value),
             .apc_put_slice => self.apc.feedSlice(self.alloc, value.bytes),
             .kitty_clipboard => try self.kittyClipboard(value),
+            .program_status => try self.programStatus(value),
 
             // Unimplemented
             .title_push,
             .title_pop,
             .kitty_dnd,
             .osc_unknown,
-            .program_status,
             => {},
         }
     }
@@ -2025,6 +2025,24 @@ pub const StreamHandler = struct {
     /// Display a GUI progress report.
     fn progressReport(self: *StreamHandler, report: terminal.osc.Command.ProgressReport) void {
         self.surfaceMessageWriter(.{ .progress_report = report });
+    }
+
+    /// Answer a program that asks whether program status (OSC 7501) is
+    /// supported, or pass its report on.
+    fn programStatus(self: *StreamHandler, status: terminal.osc.Command.ProgramStatus) !void {
+        switch (status) {
+            .query => |terminator| switch (terminator) {
+                inline else => |t| self.messageWriter(.{
+                    .write_stable = "\x1b]7501;" ++
+                        terminal.osc.program_status.query_reply ++
+                        comptime t.string(),
+                }),
+            },
+            .report => |report| self.surfaceMessageWriter(.{ .program_status = .{
+                .state = report.state,
+                .data = try .init(self.alloc, report.data),
+            } }),
+        }
     }
 };
 

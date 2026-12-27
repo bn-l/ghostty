@@ -365,6 +365,9 @@ pub const Action = union(Key) {
     /// split or the window is fullscreen.
     resize_window: ResizeWindow,
 
+    /// A program said what it is doing (OSC 7501).
+    program_status: ProgramStatus,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -437,6 +440,7 @@ pub const Action = union(Key) {
         copy_title_to_clipboard,
         move_tab_to_new_window,
         resize_window,
+        program_status,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
@@ -462,6 +466,10 @@ pub const Action = union(Key) {
             try std.testing.expectEqual(
                 @as(c_int, 69),
                 @intFromEnum(Key.resize_window),
+            );
+            try std.testing.expectEqual(
+                @as(c_int, 70),
+                @intFromEnum(Key.program_status),
             );
         }
     };
@@ -819,6 +827,127 @@ pub const Pwd = struct {
         writer: *std.Io.Writer,
     ) !void {
         try writer.print("{s}{{ {s} }}", .{ @typeName(@This()), value.pwd });
+    }
+};
+
+/// What a program says it is doing (OSC 7501, `osc/parsers/program_status.zig`).
+/// A report replaces the record with its id, and `clear` removes it.
+pub const ProgramStatus = struct {
+    /// Only valid during the call.
+    report: *const Report,
+
+    const protocol = terminal.osc.program_status;
+
+    // Sync with: ghostty_action_program_status_s
+    pub const Report = extern struct {
+        state: c_int,
+        /// What a blocked program needs, or -1.
+        kind: c_int,
+        /// 0 to 100, or -1.
+        progress: i8,
+        /// These are empty when the program didn't send them.
+        id: [*:0]const u8,
+        app: [*:0]const u8,
+        title: [*:0]const u8,
+        msg: [*:0]const u8,
+
+        /// Decodes a report, with its texts in `buf`.
+        pub fn init(report: protocol.Report, buf: *[protocol.max_sequence_bytes]u8) !Report {
+            var writer: std.Io.Writer = .fixed(buf);
+            return .{
+                .state = @intFromEnum(report.state),
+                .kind = if (report.readOption(.kind)) |kind| @intFromEnum(kind) else -1,
+                .progress = if (report.readOption(.progress)) |progress| @intCast(progress) else -1,
+                .id = try text(report, .id, &writer),
+                .app = try text(report, .app, &writer),
+                .title = try text(report, .title, &writer),
+                .msg = try text(report, .msg, &writer),
+            };
+        }
+
+        fn text(
+            report: protocol.Report,
+            comptime option: protocol.Option,
+            writer: *std.Io.Writer,
+        ) ![*:0]const u8 {
+            const start = writer.end;
+            switch (option) {
+                .title, .msg => try report.writeText(option, writer),
+                else => try writer.writeAll(report.readOption(option) orelse ""),
+            }
+            try writer.writeByte(0);
+            return writer.buffered()[start .. writer.end - 1 :0];
+        }
+    };
+
+    pub const C = *const Report;
+
+    pub fn cval(self: ProgramStatus) C {
+        return self.report;
+    }
+
+    pub fn format(
+        value: @This(),
+        comptime _: []const u8,
+        _: std.fmt.Options,
+        writer: *std.Io.Writer,
+    ) !void {
+        try writer.print("{s}{{ state: {d} }}", .{ @typeName(@This()), value.report.state });
+    }
+
+    test "ghostty.h ProgramStatus" {
+        const Header = struct {
+            /// `E` as the C header has it.
+            fn Enum(comptime E: type) type {
+                const names = @typeInfo(E).@"enum".field_names;
+                var keys: [names.len]?[:0]const u8 = undefined;
+                for (names, &keys) |name, *key| key.* = name;
+                const result = keys;
+                return lib.Enum(.c, &result);
+            }
+        };
+        try lib.checkGhosttyHEnum(Header.Enum(protocol.State), "GHOSTTY_ACTION_PROGRAM_STATUS_STATE_");
+        try lib.checkGhosttyHEnum(Header.Enum(protocol.Kind), "GHOSTTY_ACTION_PROGRAM_STATUS_KIND_");
+    }
+
+    test "ProgramStatus report" {
+        const testing = std.testing;
+        var buf: [protocol.max_sequence_bytes]u8 = undefined;
+
+        // Everything a report can carry.
+        const blocked: Report = try .init(.{
+            .state = .blocked,
+            .data = "state=blocked:kind=auth:progress=40:id=deploy/us:app=terraform:title=dXM=:msg=TG9nIGlu",
+        }, &buf);
+        try testing.expectEqual(@as(c_int, @intFromEnum(protocol.State.blocked)), blocked.state);
+        try testing.expectEqual(@as(c_int, @intFromEnum(protocol.Kind.auth)), blocked.kind);
+        try testing.expectEqual(@as(i8, 40), blocked.progress);
+        try testing.expectEqualStrings("deploy/us", std.mem.span(blocked.id));
+        try testing.expectEqualStrings("terraform", std.mem.span(blocked.app));
+        try testing.expectEqualStrings("us", std.mem.span(blocked.title));
+        try testing.expectEqualStrings("Log in", std.mem.span(blocked.msg));
+
+        // Nothing but the state.
+        const idle: Report = try .init(.{ .state = .idle, .data = "state=idle" }, &buf);
+        try testing.expectEqual(@as(c_int, -1), idle.kind);
+        try testing.expectEqual(@as(i8, -1), idle.progress);
+        try testing.expectEqualStrings("", std.mem.span(idle.id));
+        try testing.expectEqualStrings("", std.mem.span(idle.msg));
+
+        // The longest one the protocol allows.
+        const a: [32]u8 = @splat('a');
+        var texts: [256 + 2728]u8 = undefined;
+        for (&texts, 0..) |*char, i| char.* = "YWFh"[i % 4]; // "aaa"
+        var longest_buf: [protocol.max_body_bytes]u8 = undefined;
+        const longest = try std.fmt.bufPrint(
+            &longest_buf,
+            "state=done:id={s}/{s}/{s}/{s}:app={s}:title={s}:msg={s}",
+            .{ a, a, a, a[0..29], a, texts[0..256], texts[256..] },
+        );
+        const done: Report = try .init(.{ .state = .done, .data = longest }, &buf);
+        try testing.expectEqual(@as(usize, 128), std.mem.span(done.id).len);
+        try testing.expectEqual(@as(usize, 192), std.mem.span(done.title).len);
+        try testing.expectEqual(@as(usize, 2046), std.mem.span(done.msg).len);
     }
 };
 

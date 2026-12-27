@@ -722,6 +722,36 @@ typedef struct {
   const char* body;
 } ghostty_action_desktop_notification_s;
 
+// apprt.action.ProgramStatus.Report: what a program says it is doing (OSC 7501).
+typedef enum {
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_IDLE,
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_WORKING,
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_DONE,
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_BLOCKED,
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_ERROR,
+  GHOSTTY_ACTION_PROGRAM_STATUS_STATE_CLEAR,
+} ghostty_action_program_status_state_e;
+
+// What a blocked program needs from the user.
+typedef enum {
+  GHOSTTY_ACTION_PROGRAM_STATUS_KIND_NONE = -1,
+  GHOSTTY_ACTION_PROGRAM_STATUS_KIND_PERMISSION,
+  GHOSTTY_ACTION_PROGRAM_STATUS_KIND_QUESTION,
+  GHOSTTY_ACTION_PROGRAM_STATUS_KIND_AUTH,
+} ghostty_action_program_status_kind_e;
+
+typedef struct {
+  ghostty_action_program_status_state_e state;
+  ghostty_action_program_status_kind_e kind;
+  // 0 to 100, or -1 for none.
+  int8_t progress;
+  // Empty when the program didn't send them.
+  const char* id;
+  const char* app;
+  const char* title;
+  const char* msg;
+} ghostty_action_program_status_s;
+
 // apprt.action.SetTitle.C
 typedef struct {
   const char* title;
@@ -1036,6 +1066,7 @@ typedef enum {
   GHOSTTY_ACTION_COPY_TITLE_TO_CLIPBOARD,
   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
   GHOSTTY_ACTION_RESIZE_WINDOW,
+  GHOSTTY_ACTION_PROGRAM_STATUS,
 } ghostty_action_tag_e;
 
 typedef union {
@@ -1074,6 +1105,8 @@ typedef union {
   ghostty_action_close_tab_mode_e close_tab_mode;
   ghostty_surface_message_childexited_s child_exited;
   ghostty_action_progress_report_s progress_report;
+  // Only valid during the callback.
+  const ghostty_action_program_status_s* program_status;
   ghostty_action_command_finished_s command_finished;
   ghostty_action_start_search_s start_search;
   ghostty_action_search_total_s search_total;

@@ -141,6 +141,13 @@ pub const Message = union(enum) {
     /// Report the progress of an action using a GUI element
     progress_report: terminal.osc.Command.ProgressReport,
 
+    /// A program said what it is doing (OSC 7501). The data is the
+    /// report's, already validated by the parser.
+    program_status: struct {
+        state: terminal.osc.program_status.State,
+        data: WriteReq,
+    },
+
     /// Read-only tmux control-mode state for embedded runtimes.
     tmux_control: TmuxControlMsg,
 
