@@ -2452,6 +2452,12 @@ pub const CAPI = struct {
             for (scrollback_spans.items) |span| alloc.free(span.text);
             scrollback_spans.deinit(alloc);
         }
+        // Rows whose text goes on, on the row below: the client paints those
+        // two without a line break, so copying and links work across them.
+        var wrapped_rows: std.ArrayListUnmanaged(u32) = .empty;
+        defer wrapped_rows.deinit(alloc);
+        var scrollback_wrapped_rows: std.ArrayListUnmanaged(u32) = .empty;
+        defer scrollback_wrapped_rows.deinit(alloc);
         var modes_out: std.ArrayListUnmanaged(RenderGridMode) = .empty;
         defer modes_out.deinit(alloc);
 
@@ -2560,6 +2566,10 @@ pub const CAPI = struct {
                 }
                 const p = if (preserved_page) |*page_| page_.page() else unreachable;
                 const page_rac = p.getRowAndCell(row_pin.x, row_pin.y);
+                if (page_rac.row.wrap) {
+                    const wrapped = if (in_viewport) &wrapped_rows else &scrollback_wrapped_rows;
+                    try wrapped.append(alloc, out_row);
+                }
                 const page_cells: []const terminal.Cell = p.getCells(page_rac.row);
                 for (page_cells, 0..) |*cell, x| {
                     if (cell.wide == .spacer_tail) {
@@ -2717,6 +2727,11 @@ pub const CAPI = struct {
             try jw.endObject();
         }
         try jw.endArray();
+
+        try jw.objectField("wrapped_rows");
+        try jw.write(wrapped_rows.items);
+        try jw.objectField("scrollback_wrapped_rows");
+        try jw.write(scrollback_wrapped_rows.items);
 
         try jw.objectField("scrollback_rows");
         try jw.write(scrollback_rows);
